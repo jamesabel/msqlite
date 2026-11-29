@@ -4,6 +4,15 @@ All notable changes to msqlite are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): breaking changes bump the major version, and a
 signature that changes keeps a deprecation shim for at least one minor version.
 
+## [Unreleased]
+
+### Added
+
+- `Database.migrate(steps, name=...)`: a named set of migrations keeps its version in a row of the
+  `msqlite_migrations` table (made when the first named step runs, in the migration's transaction) instead of
+  `PRAGMA user_version`. A database has one `user_version`, so this lets a library migrate its own tables in
+  an application's database, and several libraries in one. Without a name nothing changes.
+
 ## [1.2.0] - 2026-11-19
 
 ### Added

@@ -143,31 +143,40 @@ class Database:
         """Return a context manager that runs a ``DEFERRED`` read transaction. Use :meth:`write` for anything that writes."""
         return Transaction(self, "deferred")
 
-    def migrate(self, steps: Sequence[tuple[int, str]]) -> int:
+    def migrate(self, steps: Sequence[tuple[int, str]], *, name: str | None = None) -> int:
         """
-        Apply schema migrations keyed on ``PRAGMA user_version``.
+        Apply schema migrations, keyed on ``PRAGMA user_version`` or, with a ``name``, on a row of their own.
 
         Each step is ``(version, sql)``; versions must be positive and strictly increasing. Steps whose
-        version is at or below the database's current ``user_version`` are skipped. Each applied step runs
-        as a script inside one write transaction, and ``user_version`` is set to the step's version.
+        version is at or below the current version are skipped. Each applied step runs as a script inside
+        one write transaction, and the version is set to the step's version.
+
+        A database has one ``user_version``. A library that keeps tables of its own in an application's
+        database gives its migrations a ``name``: their version is then a row of the ``msqlite_migrations``
+        table (made when the first named step runs, in the same transaction), and ``user_version`` and the
+        migrations of every other name are left alone. Names are matched exactly: ``"Lib"`` and ``"lib"`` are
+        two sets. A name must not be empty or have leading or trailing whitespace.
 
         :param steps: sequence of ``(version, sql_script)``
-        :return: the ``user_version`` after migration
+        :param name: ``None`` to key on ``PRAGMA user_version``; otherwise the name of this set of migrations (keyword only)
+        :return: the version after migration
         """
+        if name is not None and (not name or name != name.strip()):
+            raise ValueError(f"a migration name must not be empty or have leading or trailing whitespace, got {name!r}")
         previous = 0
         for version, _unused_sql in steps:
             if version <= previous:
                 raise ValueError(f"migration versions must be positive and strictly increasing, got {version} after {previous}")
             previous = version
         with self.write() as tx:
-            current = int(tx.execute("PRAGMA user_version").fetchone()[0])
+            current = _get_migration_version(tx, name)
             for version, sql in steps:
                 if version <= current:
                     continue
                 tx.executescript(sql)
-                tx.execute(f"PRAGMA user_version = {int(version)}")
+                _set_migration_version(tx, name, int(version))
                 current = version
-                log.debug(f'migrated "{self.db_path}" to user_version {version}')
+                log.debug(f'migrated "{self.db_path}" to {"user_version" if name is None else name + " version"} {version}')
         return current
 
     def close(self) -> None:
@@ -362,3 +371,26 @@ class Transaction:
         if self._cursor is None:
             raise RuntimeError("no statement has been executed in this transaction")
         return self._cursor
+
+
+MIGRATIONS_TABLE = "msqlite_migrations"
+
+
+def _get_migration_version(tx: Transaction, name: str | None) -> int:
+    """The version the migrations of ``name`` are at (``PRAGMA user_version`` for ``None``); 0 before any step has run."""
+    if name is None:
+        return int(tx.execute("PRAGMA user_version").fetchone()[0])
+    # Reading a version never creates the table: it is made by the first named step that records one.
+    if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (MIGRATIONS_TABLE,)).fetchone() is None:
+        return 0
+    row = tx.execute(f"SELECT version FROM {MIGRATIONS_TABLE} WHERE name = ?", (name,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def _set_migration_version(tx: Transaction, name: str | None, version: int) -> None:
+    """Record the version the migrations of ``name`` are now at, inside the migration's own transaction."""
+    if name is None:
+        tx.execute(f"PRAGMA user_version = {version}")
+    else:
+        tx.execute(f"CREATE TABLE IF NOT EXISTS {MIGRATIONS_TABLE}(name TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID")
+        tx.execute(f"INSERT INTO {MIGRATIONS_TABLE}(name, version) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET version = excluded.version", (name, version))
