@@ -177,6 +177,12 @@ otherwise). Steps at or below the current version are skipped; the rest run in o
 transaction, so a failing step rolls everything back and leaves `user_version` untouched.
 Projects with their own migrations table can ignore it.
 
+A database has one `user_version`. A library that keeps tables of its own in an application's
+database gives its migrations a name: `db.migrate(steps, name="mylib")` keeps their version in a
+row of the `msqlite_migrations` table (made when the first named step runs, in the same transaction)
+and leaves `user_version`, and the migrations of every other name, alone. Names are matched exactly,
+and a name must not be empty or have leading or trailing whitespace.
+
 ### Observability
 
 `db.stats` (and `MSQLite.stats`) is a `Stats` dataclass with `executions`, `retries`,
